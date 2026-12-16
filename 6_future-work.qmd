@@ -627,3 +627,123 @@ sapply(c("GAID_Overall", "GAID_CogPre", "GAID_NegCons", "GAID_Withdrawal"), func
 Adjusting for frequency roughly halves most of the differences. Cognitive preoccupation is the only score on which the profiles still clearly differ: at the same frequency of use, confident users score about a third of a point higher (b = −0.33, p = .006), and this difference remains significant after Holm correction across the four scores. The differences in overall dependency (b = −0.13, p = .172) and withdrawal (b = −0.19, p = .074) shrink and are no longer significant, so confident users score higher on these largely because they use AI more often. For negative consequences, cautious users score slightly higher once frequency is held constant (b = 0.12, p = .289). This is the predicted direction, but the difference is small and not significant.
 
 Frequency is probably not only a confounder. More confident attitudes plausibly lead to more frequent use, which in turn leads to more dependency, so adjusting for frequency removes part of a genuine effect of the profiles. The adjusted results therefore do not show that the unadjusted differences are spurious. Rather, they suggest that the profiles' differences in dependency operate largely through how often people use generative AI, with cognitive preoccupation the one facet related to attitudes beyond frequency of use.
+
+# Correlations Across Frequencies
+
+```{r}
+cols_tpsai <- sprintf("TPSAI_%02d", seq_len(30))
+cols_tpsai_motivations <- cols_tpsai[1:15]
+cols_tpsai_concerns <- cols_tpsai[16:25]
+cols_tpsai_rel_scept <- cols_tpsai[26:30]
+
+cols_gaid <- sprintf("GAID_%d", seq_len(11))
+cols_gaid_cog_pre <- cols_gaid[1:3]
+cols_gaid_neg_cons <- cols_gaid[4:7]
+cols_gaid_withd <- cols_gaid[8:11]
+
+corr_data <- eval_data |>
+  mutate(
+    TPSAI_motivations = rowMeans(across(all_of(cols_tpsai_motivations))),
+    TPSAI_concerns = rowMeans(across(all_of(cols_tpsai_concerns))),
+    TPSAI_rel_scept = rowMeans(across(all_of(cols_tpsai_rel_scept)))
+  ) |>
+  mutate(
+    GAID_cog_pre = rowMeans(across(all_of(cols_gaid_cog_pre))),
+    GAID_neg_cons = rowMeans(across(all_of(cols_gaid_neg_cons))),
+    GAID_withd = rowMeans(across(all_of(cols_gaid_withd)))
+  ) |> 
+  select(
+    frequency_level,
+    TPSAI_motivations, TPSAI_concerns, TPSAI_rel_scept,
+    GAID_cog_pre, GAID_neg_cons, GAID_withd
+  )
+```
+
+```{r}
+cor(corr_data)[, c("TPSAI_concerns", "TPSAI_rel_scept")] |>
+  kable(digits = 3)
+```
+
+```{r}
+cor_by_freq <- corr_data |>
+  pivot_longer(c(TPSAI_concerns, TPSAI_rel_scept),
+               names_to = "TPSAI", values_to = "TPSAI_score") |>
+  pivot_longer(c(GAID_cog_pre, GAID_neg_cons, GAID_withd),
+               names_to = "GAID", values_to = "GAID_score") |>
+  group_by(frequency_level, TPSAI, GAID) |>
+  summarise(
+    n = sum(complete.cases(TPSAI_score, GAID_score)),
+    r = cor(TPSAI_score, GAID_score, use = "complete.obs"),
+    .groups = "drop"
+  )
+```
+
+```{r}
+cor_by_freq |>
+  ungroup() |>
+  distinct(frequency_level, n) |>
+  mutate(frequency_level = sub("\n.*", "", frequency_level)) |>
+  kable(col.names = c("Frequency level", "N"))
+```
+
+```{r}
+cor_by_freq |>
+  select(-n) |>
+  pivot_wider(names_from = frequency_level, values_from = r) |>
+  kable(digits = 3)
+```
+
+```{r}
+cor_by_freq |>
+  mutate(
+    lower = tanh(atanh(r) - 1.96 / sqrt(n - 3)),
+    upper = tanh(atanh(r) + 1.96 / sqrt(n - 3))
+  ) |>
+  ggplot(aes(x = factor(frequency_level), y = r,
+             colour = TPSAI, group = TPSAI)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_line(position = position_dodge(width = 0.3)) +
+  geom_pointrange(aes(ymin = lower, ymax = upper),
+                  position = position_dodge(width = 0.3)) +
+  facet_wrap(~ GAID) +
+  labs(x = "Frequency level", y = "Pearson correlation", colour = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+**Interaction Test Example**
+
+TPSAI Concerns x GAID Negative Consequences
+
+```{r}
+m1 <- lm(GAID_neg_cons ~ TPSAI_concerns + factor(frequency_level), corr_data)
+m2 <- lm(GAID_neg_cons ~ TPSAI_concerns * factor(frequency_level), corr_data)
+anova(m1, m2)
+```
+
+```{r}
+summary(m1)
+```
+
+```{r}
+d <- corr_data |>
+  mutate(freq_num = as.numeric(as.character(frequency_level)))
+
+combos <- expand.grid(
+  tpsai = c("TPSAI_concerns", "TPSAI_rel_scept"),
+  gaid = c("GAID_cog_pre", "GAID_withd"),
+  stringsAsFactors = FALSE
+)
+
+results <- bind_rows(Map(function(x, y) {
+  m <- lm(reformulate(paste(x, "* freq_num"), y), d)
+  est <- coef(summary(m))[paste0(x, ":freq_num"), ]
+  data.frame(TPSAI = x, GAID = y,
+             slope_change = est[[1]], SE = est[[2]], p = est[[4]])
+}, combos$tpsai, combos$gaid))
+
+results$p_holm <- p.adjust(results$p, method = "holm")
+
+knitr::kable(results, digits = 3, row.names = FALSE)
+```
